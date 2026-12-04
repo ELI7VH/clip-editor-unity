@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.1] - 2026-12-04
+
+- FFT view shows the playhead while the preview plays.
+
 ## [0.1.0] - 2026-12-04
 
 - FFT switch: the preview shows an FFT waterfall (UltraKit analyser) instead of the waveform.

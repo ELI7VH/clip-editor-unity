@@ -99,7 +99,7 @@ namespace WaveLoop.ClipEditor
         public override string GetInfoString() => _inner != null ? _inner.GetInfoString() : base.GetInfoString();
         // Redrawn every frame while the pointer is over the preview, so the Ctrl / Alt ghost follows it.
         public override bool RequiresConstantRepaint() =>
-            _hovering || _armed != null && Armed(_armed) || FftPending || (_inner != null && _inner.RequiresConstantRepaint());
+            _hovering || _armed != null && Armed(_armed) || FftPending || (ClipEditorSettings.Fft && PreviewPlaying) || (_inner != null && _inner.RequiresConstantRepaint());
 
         // ---- Project window -------------------------------------------------------------------------------------
 
@@ -242,6 +242,50 @@ namespace WaveLoop.ClipEditor
             if (texture != null)
                 GUI.DrawTexture(r, texture, ScaleMode.StretchToFill, false);
         }
+
+        // The waterfall covers Unity's playhead, so it gets its own: a line where the preview is playing
+        // (UnityEditor.AudioUtil, internal; nothing is drawn if Unity renames it).
+        private static MethodInfo _previewSample, _previewPlaying;
+        private static bool _previewLooked;
+
+        private static bool PreviewPosition(out int sample, out bool playing)
+        {
+            sample = 0;
+            playing = false;
+            if (!_previewLooked)
+            {
+                _previewLooked = true;
+                Type util = typeof(Editor).Assembly.GetType("UnityEditor.AudioUtil");
+                const BindingFlags any = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                _previewSample = util?.GetMethod("GetPreviewClipSamplePosition", any, null, Type.EmptyTypes, null);
+                _previewPlaying = util?.GetMethod("IsPreviewClipPlaying", any, null, Type.EmptyTypes, null);
+            }
+            if (_previewSample == null)
+                return false;
+            try
+            {
+                sample = Convert.ToInt32(_previewSample.Invoke(null, null));
+                playing = _previewPlaying != null && (bool)_previewPlaying.Invoke(null, null);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void DrawFftPlayhead(Rect r)
+        {
+            if (!ClipEditorSettings.Fft || !PreviewPosition(out int sample, out bool playing) || (!playing && sample <= 0))
+                return;
+            int frames = Clip.samples;
+            if (frames <= 0 || sample > frames)
+                return;
+            float x = r.x + r.width * sample / frames;
+            EditorGUI.DrawRect(new Rect(x - 1f, r.y, 2f, r.height), Color.white);
+        }
+
+        private static bool PreviewPlaying => PreviewPosition(out _, out bool playing) && playing;
 
         private Texture2D WaterfallTexture()
         {
@@ -427,6 +471,7 @@ namespace WaveLoop.ClipEditor
             if (Single && Event.current.type == EventType.Repaint)
             {
                 DrawSpectrogram(r);
+                DrawFftPlayhead(r);
                 DrawMarkers(r);
             }
         }
@@ -446,6 +491,7 @@ namespace WaveLoop.ClipEditor
             if (Single && e.type == EventType.Repaint)
             {
                 DrawSpectrogram(r);
+                DrawFftPlayhead(r);
                 DrawMarkers(r);
                 DrawGhost(r, e);
             }
