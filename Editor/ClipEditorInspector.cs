@@ -15,7 +15,7 @@ namespace WaveLoop.ClipEditor
     // if it can't be found (an internal renamed in a future Unity) the clip gets the default inspector instead of
     // an error.
     [CustomEditor(typeof(AudioClip)), CanEditMultipleObjects]
-    public class ClipEditorInspector : Editor
+    public partial class ClipEditorInspector : Editor
     {
         private const float GRAB_PX = 6f;
         private const string KEY = "WaveLoop.ClipEditor.";
@@ -61,7 +61,9 @@ namespace WaveLoop.ClipEditor
         {
             if (!PreviewPosition(out int sample, out bool playing) || !playing)
                 return;
-            KeepPlaybackInMarks(sample);
+            TakeOverPlayback();
+            if (!RangeActive)
+                KeepPlaybackInMarks(sample);
             Repaint();
         }
 
@@ -290,8 +292,17 @@ namespace WaveLoop.ClipEditor
                     lo = Mathf.Min(lo, a);
                     hi = Mathf.Max(hi, b);
                 }
-                int y0 = Mathf.Clamp(Mathf.RoundToInt(mid + lo * half), 0, height - 1);
-                int y1 = Mathf.Clamp(Mathf.RoundToInt(mid + hi * half), 0, height - 1);
+                int y0, y1;
+                if (ClipEditorSettings.SinglePole)
+                {
+                    y0 = 0;
+                    y1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.Max(-lo, hi) * (height - 1)), 0, height - 1);
+                }
+                else
+                {
+                    y0 = Mathf.Clamp(Mathf.RoundToInt(mid + lo * half), 0, height - 1);
+                    y1 = Mathf.Clamp(Mathf.RoundToInt(mid + hi * half), 0, height - 1);
+                }
                 for (int y = y0; y <= y1; y++)
                     pixels[y * width + x] = THUMB_WAVE;
             }
@@ -322,7 +333,7 @@ namespace WaveLoop.ClipEditor
             var info = new FileInfo(path);
             if (info.Length > LIVE_THUMB_MAX_BYTES)
                 return;
-            long stamp = info.LastWriteTimeUtc.Ticks ^ info.Length;
+            long stamp = info.LastWriteTimeUtc.Ticks ^ info.Length ^ (ClipEditorSettings.SinglePole ? 1L << 62 : 0);
             if (!_liveThumbs.TryGetValue(guid, out var cached) || cached.stamp != stamp || cached.texture == null)
             {
                 if (cached.texture != null)
@@ -431,7 +442,8 @@ namespace WaveLoop.ClipEditor
 
         private void DrawFftPlayhead(Rect r)
         {
-            if (!ClipEditorSettings.Fft || !PreviewPosition(out int sample, out bool playing) || (!playing && sample <= 0))
+            bool covered = ClipEditorSettings.Fft || OwnView(Clip);
+            if (!covered || !SourcePosition(out int sample, out bool playing) || (!playing && sample <= 0))
                 return;
             int frames = Clip.samples;
             if (frames <= 0 || sample > frames)
@@ -569,10 +581,14 @@ namespace WaveLoop.ClipEditor
                 return;
             }
             if (_inner != null)
+            {
                 _inner.OnPreviewSettings();
+                TakeOverPlayback(); // Unity's play button
+            }
             if (!Single)
                 return;
 
+            PoleToggle();
             bool fft = GUILayout.Toggle(ClipEditorSettings.Fft, new GUIContent("FFT", "Spectrum waterfall"), EditorStyles.toolbarButton);
             if (fft != ClipEditorSettings.Fft)
                 ClipEditorSettings.Fft = fft;
@@ -629,6 +645,7 @@ namespace WaveLoop.ClipEditor
             play.tooltip = "Random clip, like in game";
             if (GUILayout.Button(play, EditorStyles.toolbarButton) && clips.Count > 0)
                 PlayRandom(clips);
+            PoleToggle();
 
             GUILayout.Space(6f);
             using (new EditorGUI.DisabledScope(marked == 0))
@@ -673,7 +690,9 @@ namespace WaveLoop.ClipEditor
             AudioClip clip = clips[i];
             _lastRandom = clip;
             _playing = clip;
-            ReadMarks(clip, out int start, out _);
+            ReadMarks(clip, out int start, out int end);
+            if (PlayRange(clip, start, end, false))
+                return;
 
             StopPreview();
             MethodInfo play = AudioUtilMethod("PlayPreviewClip");
@@ -754,6 +773,7 @@ namespace WaveLoop.ClipEditor
                 _inner.OnPreviewGUI(r, background);
             if (Single && Event.current.type == EventType.Repaint)
             {
+                DrawPoleView(r, Clip);
                 DrawSpectrogram(r);
                 DrawFftPlayhead(r);
                 DrawMarkers(r);
@@ -781,6 +801,7 @@ namespace WaveLoop.ClipEditor
             if (Event.current.type != EventType.Repaint || Clip == null || Clip.samples <= 0)
                 return;
 
+            DrawPoleView(r, Clip);
             int frames = Clip.samples;
             if (ReadMarks(Clip, out int s, out int e))
             {
@@ -792,7 +813,7 @@ namespace WaveLoop.ClipEditor
             }
 
             // The clip random play picked: a faint outline and its playhead.
-            if (Clip == _playing && PreviewPosition(out int sample, out bool playing) && playing)
+            if (Clip == _playing && SourcePosition(out int sample, out bool playing) && playing)
             {
                 Color outline = MARKER;
                 outline.a = 0.35f;
@@ -869,9 +890,13 @@ namespace WaveLoop.ClipEditor
             if (Single)
                 HandleMouse(r); // before the built-in, so a grabbed marker doesn't also scrub
             if (_inner != null)
+            {
                 _inner.OnInteractivePreviewGUI(r, background);
+                TakeOverPlayback(); // a click on the waveform starts Unity's player
+            }
             if (Single && e.type == EventType.Repaint)
             {
+                DrawPoleView(r, Clip);
                 DrawSpectrogram(r);
                 DrawFftPlayhead(r);
                 DrawMarkers(r);

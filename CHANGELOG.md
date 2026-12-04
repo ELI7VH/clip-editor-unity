@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.9] - 2026-12-04
+
+- S / D button: waveforms single-pole (amplitude up from the floor) or double-pole (centred), in the preview, grid cells and Project thumbnails.
+- .wav previews and grid cells draw their own waveform; one playhead only.
+- Playback between the marks plays a faded copy (zero-crossing edges, 1 ms fades, like TRIM).
+- A new play over a sounding one chokes it with a 10 ms fade.
+
 ## [0.1.8] - 2026-12-04
 
 - Multi-select grid: Ctrl-click / Alt-click (or drag) on any cell sets the start / end mark on every selected clip at that time (clamped to each clip's length).

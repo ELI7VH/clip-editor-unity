@@ -35,6 +35,13 @@ namespace WaveLoop.ClipEditor
             set { EditorPrefs.SetBool(PREF + "Fft", value); Refresh(); }
         }
 
+        // Waveforms drawn single-pole (amplitude up from the bottom) instead of centred.
+        public static bool SinglePole
+        {
+            get => EditorPrefs.GetBool(PREF + "SinglePole", false);
+            set { EditorPrefs.SetBool(PREF + "SinglePole", value); Refresh(); }
+        }
+
         private static NamedBuildTarget Target =>
             NamedBuildTarget.FromBuildTargetGroup(EditorUserBuildSettings.selectedBuildTargetGroup);
 
