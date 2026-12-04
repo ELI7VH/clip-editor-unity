@@ -1,63 +1,93 @@
 #if !CLIP_EDITOR_OFF
 using System;
 using System.IO;
-using System.Reflection;
 using UnityEditor;
 using UnityEngine;
 
 namespace WaveLoop.ClipEditor
 {
     // Playback between the marks plays a copy of the range cut like TRIM cuts it: each edge on a zero crossing,
-    // 1 ms fades. A new play over one still sounding chokes it: a short fade written just ahead of the playhead,
-    // then the new one starts.
+    // 1 ms fades. Unity's preview player stays silent for clips made in code, so the copy plays on a hidden
+    // AudioSource (two, so a new play can choke the last: a short fade written just ahead of its playhead).
     public partial class ClipEditorInspector
     {
-        private const double CHOKE_LEAD = 0.03, CHOKE_FADE = 0.01, TAKEOVER_GRACE = 0.25;
+        private const double CHOKE_LEAD = 0.03, CHOKE_FADE = 0.01;
 
-        private static AudioClip _range, _rangeOf;
+        private static GameObject _host;
+        private static AudioSource _voice, _spare;
+        private static AudioClip _rangeOf;
         private static int _rangeStart;
-        private static double _rangeScale = 1.0, _rangeAt;
-        private static Action _afterChoke;
-        private static double _chokeUntil;
+        private static double _rangeScale = 1.0;
 
-        private static bool RangeActive => _range != null;
-        private static bool RangePlaying(AudioClip source) => _range != null && _rangeOf == source && PreviewPlaying;
+        private static bool RangeActive => _voice != null && _voice.isPlaying;
 
         [InitializeOnLoadMethod]
-        private static void HookChoke() => EditorApplication.update += ChokeTick;
+        private static void HookVoices() => AssemblyReloadEvents.beforeAssemblyReload += StopRange;
 
-        private static void ChokeTick()
+        private static void StopRange()
         {
-            if (_afterChoke != null && EditorApplication.timeSinceStartup >= _chokeUntil)
+            foreach (AudioSource s in new[] { _voice, _spare })
             {
-                Action then = _afterChoke;
-                _afterChoke = null;
-                then();
+                if (s != null)
+                    s.Stop();
             }
-            else if (_range != null && _afterChoke == null && !PreviewPlaying
-                     && EditorApplication.timeSinceStartup - _rangeAt > TAKEOVER_GRACE)
-            {
-                UnityEngine.Object.DestroyImmediate(_range);
-                _range = null;
-                _rangeOf = null;
-            }
+        }
+
+        private static void EnsureVoices()
+        {
+            if (_host != null && _voice != null && _spare != null)
+                return;
+            if (_host != null)
+                UnityEngine.Object.DestroyImmediate(_host);
+            _host = EditorUtility.CreateGameObjectWithHideFlags("Clip Editor Voices", HideFlags.HideAndDontSave);
+            _voice = Voice();
+            _spare = Voice();
+        }
+
+        private static AudioSource Voice()
+        {
+            AudioSource s = _host.AddComponent<AudioSource>();
+            s.playOnAwake = false;
+            s.spatialBlend = 0f;
+            s.bypassEffects = s.bypassListenerEffects = s.bypassReverbZones = true;
+            return s;
+        }
+
+        // Edit mode hears nothing without a listener: borrow one when the open scenes have none.
+        private static void EnsureListener()
+        {
+            if (_host.GetComponent<AudioListener>() != null)
+                return;
+            if (UnityEngine.Object.FindAnyObjectByType<AudioListener>() == null)
+                _host.AddComponent<AudioListener>();
         }
 
         // Where the source clip is playing: through the range copy, its frame mapped back to the source.
         private static bool SourcePosition(out int sample, out bool playing)
         {
-            if (!PreviewPosition(out sample, out playing))
-                return false;
-            if (_range != null)
-                sample = _rangeStart + (int)(sample * _rangeScale);
-            return true;
+            if (RangeActive)
+            {
+                sample = _rangeStart + (int)(_voice.timeSamples * _rangeScale);
+                playing = true;
+                return true;
+            }
+            return PreviewPosition(out sample, out playing);
         }
 
-        // Unity's own play button (or a click on its waveform) started the whole clip: play the range instead.
+        private static bool SourcePlaying => SourcePosition(out _, out bool playing) && playing;
+
+        // Unity's own play button (or a click on its waveform) started the whole clip: play the range instead,
+        // or stop if the range was already sounding (the button is then a stop).
         private void TakeOverPlayback()
         {
-            if (!Single || !Marked || RangeActive || _afterChoke != null || !PreviewPlaying)
+            if (!Single || !Marked || !PreviewPlaying)
                 return;
+            if (RangeActive && _rangeOf == Clip)
+            {
+                StopPreview();
+                StopRange();
+                return;
+            }
             PlayRange(Clip, _start, _end, PreviewLooping());
         }
 
@@ -67,56 +97,52 @@ namespace WaveLoop.ClipEditor
             AudioClip copy = RangeCopy(source, start, end, out double scale);
             if (copy == null)
                 return false;
-            void Start()
-            {
-                StopPreview();
-                if (_range != null)
-                    UnityEngine.Object.DestroyImmediate(_range);
-                _range = copy;
-                _rangeOf = source;
-                _rangeStart = start;
-                _rangeScale = scale;
-                _rangeAt = EditorApplication.timeSinceStartup;
-                PlayPreview(copy, loop);
-            }
+            StopPreview();
+            EnsureVoices();
+            EnsureListener();
 
-            if (_range != null && PreviewPlaying && Choke())
+            if (_voice.isPlaying)
             {
-                if (_afterChoke != null)
-                    UnityEngine.Object.DestroyImmediate(copy); // a play already waiting: this one replaces it
-                _afterChoke = Start;
-                return true;
+                Choke(_voice);
+                (_voice, _spare) = (_spare, _voice);
             }
-            if (_afterChoke == null)
-                Start();
-            else
-                _afterChoke = Start;
+            if (_voice.clip != null && _voice.clip != copy)
+            {
+                _voice.Stop();
+                UnityEngine.Object.DestroyImmediate(_voice.clip);
+            }
+            _voice.clip = copy;
+            _voice.loop = loop;
+            _voice.timeSamples = 0;
+            _voice.Play();
+            _rangeOf = source;
+            _rangeStart = start;
+            _rangeScale = scale;
             return true;
         }
 
-        // Fade the sounding copy out just ahead of where it plays; true if the next play should wait for it.
-        private static bool Choke()
+        // Fade the sounding copy out just ahead of where it plays, silence after, then stop it.
+        private static void Choke(AudioSource s)
         {
-            if (_afterChoke != null)
-                return true;
-            if (!PreviewPosition(out int at, out bool playing) || !playing)
-                return false;
-            int frames = _range.samples, channels = _range.channels, rate = _range.frequency;
-            int from = at + (int)(CHOKE_LEAD * rate), fade = Math.Max(1, (int)(CHOKE_FADE * rate));
-            if (from >= frames)
-                return false;
-            var data = new float[(frames - from) * channels];
-            if (!_range.GetData(data, from))
-                return false;
-            for (int f = 0; f < frames - from; f++)
+            AudioClip clip = s.clip;
+            s.loop = false;
+            int frames = clip.samples, channels = clip.channels, rate = clip.frequency;
+            int from = s.timeSamples + (int)(CHOKE_LEAD * rate), fade = Math.Max(1, (int)(CHOKE_FADE * rate));
+            if (from < frames)
             {
-                float gain = f < fade ? 0.5f + 0.5f * Mathf.Cos(Mathf.PI * f / fade) : 0f;
-                for (int c = 0; c < channels; c++)
-                    data[f * channels + c] *= gain;
+                var data = new float[(frames - from) * channels];
+                if (clip.GetData(data, from))
+                {
+                    for (int f = 0; f < frames - from; f++)
+                    {
+                        float gain = f < fade ? 0.5f + 0.5f * Mathf.Cos(Mathf.PI * f / fade) : 0f;
+                        for (int c = 0; c < channels; c++)
+                            data[f * channels + c] *= gain;
+                    }
+                    clip.SetData(data, from);
+                }
             }
-            _range.SetData(data, from);
-            _chokeUntil = EditorApplication.timeSinceStartup + CHOKE_LEAD + CHOKE_FADE + 0.005;
-            return true;
+            s.SetScheduledEndTime(AudioSettings.dspTime + CHOKE_LEAD + CHOKE_FADE + 0.01);
         }
 
         private static AudioClip RangeCopy(AudioClip source, int start, int end, out double scale)
@@ -142,21 +168,6 @@ namespace WaveLoop.ClipEditor
             {
                 return null;
             }
-        }
-
-        private static void PlayPreview(AudioClip clip, bool loop)
-        {
-            MethodInfo play = AudioUtilMethod("PlayPreviewClip");
-            if (play == null)
-                return;
-            object[] args = play.GetParameters().Length switch
-            {
-                1 => new object[] { clip },
-                2 => new object[] { clip, 0 },
-                _ => new object[] { clip, 0, loop },
-            };
-            try { play.Invoke(null, args); }
-            catch { }
         }
     }
 }

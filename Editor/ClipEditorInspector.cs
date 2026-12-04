@@ -59,12 +59,15 @@ namespace WaveLoop.ClipEditor
         // the playhead (Unity's and the FFT one) moves smoothly.
         private void RepaintWhilePlaying()
         {
-            if (!PreviewPosition(out int sample, out bool playing) || !playing)
-                return;
-            TakeOverPlayback();
-            if (!RangeActive)
-                KeepPlaybackInMarks(sample);
-            Repaint();
+            bool preview = PreviewPosition(out int sample, out bool playing) && playing;
+            if (preview)
+            {
+                TakeOverPlayback();
+                if (!RangeActive)
+                    KeepPlaybackInMarks(sample);
+            }
+            if (preview || RangeActive)
+                Repaint();
         }
 
         // Playback stays between the marks: it starts at the start mark (or jumps there if it's before it) and at the
@@ -195,7 +198,7 @@ namespace WaveLoop.ClipEditor
         public override string GetInfoString() => _inner != null ? _inner.GetInfoString() : base.GetInfoString();
         // Redrawn every frame while the pointer is over the preview, so the Ctrl / Alt ghost follows it.
         public override bool RequiresConstantRepaint() =>
-            _hovering || _armed != null && Armed(_armed) || FftPending || (ClipEditorSettings.Fft && PreviewPlaying) || (_inner != null && _inner.RequiresConstantRepaint());
+            _hovering || _armed != null && Armed(_armed) || FftPending || (ClipEditorSettings.Fft && SourcePlaying) || (_inner != null && _inner.RequiresConstantRepaint());
 
         // ---- Project window -------------------------------------------------------------------------------------
 

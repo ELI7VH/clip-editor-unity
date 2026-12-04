@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.10] - 2026-12-04
+
+- Range playback and chokes play on a hidden AudioSource: Unity's preview player was silent for the faded copy. Unity's play button stops a range already sounding.
+
 ## [0.1.9] - 2026-12-04
 
 - S / D button: waveforms single-pole (amplitude up from the floor) or double-pole (centred), in the preview, grid cells and Project thumbnails.
