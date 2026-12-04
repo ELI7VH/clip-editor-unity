@@ -9,13 +9,13 @@ Unity 2022.3 or newer. Tested on 6000.3.
 Window > Package Manager > + > Install package from git URL:
 
 ```
-https://github.com/OWNER/clip-editor-unity.git
+https://github.com/ELI7VH/clip-editor-unity.git
 ```
 
 Or in `Packages/manifest.json`:
 
 ```json
-"com.waveloop.clipeditor": "https://github.com/OWNER/clip-editor-unity.git#v0.1.0"
+"com.waveloop.clipeditor": "https://github.com/ELI7VH/clip-editor-unity.git#v0.1.0"
 ```
 
 ## Use
