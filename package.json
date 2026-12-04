@@ -1,6 +1,6 @@
 {
   "name": "com.waveloop.clipeditor",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "displayName": "Clip Editor",
   "description": "Trim, normalize and mono AudioClips from their preview. Start/end markers, zero-crossing edges, 1 ms fades, waveform thumbnails. Rewrites the .wav in place, same GUID.",
   "unity": "2022.3",

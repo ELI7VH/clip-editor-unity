@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.7] - 2026-12-04
+
+- Multi-select grid: each cell draws its own clip's waveform; the clip random play picked gets a faint outline and its playhead.
+
 ## [0.1.6] - 2026-12-04
 
 - .wav thumbnails are drawn live over the Project window icon from the file (up to 16 MB), so they're right without a reimport and update as soon as the file changes.

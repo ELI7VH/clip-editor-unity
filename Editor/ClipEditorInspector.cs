@@ -738,6 +738,11 @@ namespace WaveLoop.ClipEditor
 
         public override void OnPreviewGUI(Rect r, GUIStyle background)
         {
+            if (Multi)
+            {
+                GridCell(r, background, false);
+                return;
+            }
             if (_inner != null)
                 _inner.OnPreviewGUI(r, background);
             if (Single && Event.current.type == EventType.Repaint)
@@ -746,20 +751,58 @@ namespace WaveLoop.ClipEditor
                 DrawFftPlayhead(r);
                 DrawMarkers(r);
             }
-            else if (Multi && Event.current.type == EventType.Repaint && Clip != null && ReadMarks(Clip, out int s, out int e))
+        }
+
+        // One cell of the multi-select grid. Unity points our `target` at the cell's clip; the wrapped built-in
+        // editor is pointed at the same one, or every cell would draw the first clip's waveform.
+        private static PropertyInfo _referenceTargetIndex;
+
+        private void GridCell(Rect r, GUIStyle background, bool interactive)
+        {
+            if (_inner != null)
             {
-                // one cell of the multi-select grid (target is that cell's clip): its range, no labels
-                int frames = Clip.samples;
+                _referenceTargetIndex ??= typeof(Editor).GetProperty("referenceTargetIndex", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                try { _referenceTargetIndex?.SetValue(_inner, _referenceTargetIndex.GetValue(this)); }
+                catch { }
+                if (interactive)
+                    _inner.OnInteractivePreviewGUI(r, background);
+                else
+                    _inner.OnPreviewGUI(r, background);
+            }
+            if (Event.current.type != EventType.Repaint || Clip == null || Clip.samples <= 0)
+                return;
+
+            int frames = Clip.samples;
+            if (ReadMarks(Clip, out int s, out int e))
+            {
                 float xs = X(r, s, frames), xe = X(r, e, frames);
                 EditorGUI.DrawRect(new Rect(r.x, r.y, xs - r.x, r.height), CUT);
                 EditorGUI.DrawRect(new Rect(xe, r.y, r.xMax - xe, r.height), CUT);
                 EditorGUI.DrawRect(new Rect(xs - 0.5f, r.y, 1f, r.height), MARKER);
                 EditorGUI.DrawRect(new Rect(xe - 0.5f, r.y, 1f, r.height), MARKER);
             }
+
+            // The clip random play picked: a faint outline and its playhead.
+            if (Clip == _playing && PreviewPosition(out int sample, out bool playing) && playing)
+            {
+                Color outline = MARKER;
+                outline.a = 0.35f;
+                EditorGUI.DrawRect(new Rect(r.x, r.y, r.width, 1f), outline);
+                EditorGUI.DrawRect(new Rect(r.x, r.yMax - 1f, r.width, 1f), outline);
+                EditorGUI.DrawRect(new Rect(r.x, r.y, 1f, r.height), outline);
+                EditorGUI.DrawRect(new Rect(r.xMax - 1f, r.y, 1f, r.height), outline);
+                float x = r.x + r.width * (float)(SmoothSample(sample, true, Clip.frequency) / frames);
+                EditorGUI.DrawRect(new Rect(x - 0.5f, r.y, 1f, r.height), Color.white);
+            }
         }
 
         public override void OnInteractivePreviewGUI(Rect r, GUIStyle background)
         {
+            if (Multi)
+            {
+                GridCell(r, background, true);
+                return;
+            }
             Event e = Event.current;
             if (e.type == EventType.MouseLeaveWindow)
                 _hovering = false;
