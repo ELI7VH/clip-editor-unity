@@ -49,8 +49,76 @@ namespace WaveLoop.ClipEditor
         // the playhead (Unity's and the FFT one) moves smoothly.
         private void RepaintWhilePlaying()
         {
-            if (PreviewPlaying)
-                Repaint();
+            if (!PreviewPosition(out int sample, out bool playing) || !playing)
+                return;
+            KeepPlaybackInMarks(sample);
+            Repaint();
+        }
+
+        // Playback stays between the marks: it starts at the start mark (or jumps there if it's before it) and at the
+        // end mark stops, or goes back to the start when Unity's loop button is on.
+        private void KeepPlaybackInMarks(int sample)
+        {
+            if (!Single || !Marked)
+                return;
+            if (sample < _start)
+                SetPreviewSample(_start);
+            else if (sample >= _end)
+            {
+                if (PreviewLooping())
+                    SetPreviewSample(_start);
+                else
+                    StopPreview();
+            }
+        }
+
+        private void SetPreviewSample(int sample)
+        {
+            MethodInfo set = AudioUtilMethod("SetPreviewClipSamplePosition");
+            if (set == null)
+                return;
+            var p = set.GetParameters();
+            try
+            {
+                if (p.Length == 2)
+                    set.Invoke(null, new object[] { Clip, sample });
+                else if (p.Length == 1)
+                    set.Invoke(null, new object[] { sample });
+            }
+            catch { }
+        }
+
+        private static void StopPreview()
+        {
+            try { AudioUtilMethod("StopAllPreviewClips")?.Invoke(null, null); }
+            catch { }
+        }
+
+        // Unity's loop toggle is a bool on its AudioClipInspector (name varies by version: any bool field with "loop").
+        private bool PreviewLooping()
+        {
+            if (_inner == null)
+                return false;
+            const BindingFlags any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            foreach (FieldInfo f in _inner.GetType().GetFields(any))
+            {
+                if (f.FieldType == typeof(bool) && f.Name.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return (bool)f.GetValue(f.IsStatic ? null : _inner);
+            }
+            return false;
+        }
+
+        private static MethodInfo AudioUtilMethod(string name)
+        {
+            Type util = typeof(Editor).Assembly.GetType("UnityEditor.AudioUtil");
+            if (util == null)
+                return null;
+            foreach (MethodInfo m in util.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (m.Name == name)
+                    return m;
+            }
+            return null;
         }
 
         private void OnDisable()

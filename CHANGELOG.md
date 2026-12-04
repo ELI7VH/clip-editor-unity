@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.3] - 2026-12-04
+
+- Play stays between the marks: starts at the start mark, stops at the end mark (or loops back with Unity's loop on).
+
 ## [0.1.2] - 2026-12-04
 
 - Playhead moves smoothly: the preview redraws every editor tick while playing, and the FFT playhead runs on by the clock between Unity's audio-buffer updates.
