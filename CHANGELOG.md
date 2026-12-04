@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.6] - 2026-12-04
+
+- .wav thumbnails are drawn live over the Project window icon from the file (up to 16 MB), so they're right without a reimport and update as soon as the file changes.
+
 ## [0.1.5] - 2026-12-04
 
 - Thumbnails of .wav files are drawn from the file's own samples (Unity's internal table stretched stereo clips 2x, worst after a trim).

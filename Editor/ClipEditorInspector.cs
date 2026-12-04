@@ -299,10 +299,42 @@ namespace WaveLoop.ClipEditor
         [InitializeOnLoadMethod]
         private static void HookProjectWindow() => EditorApplication.projectWindowItemOnGUI += DrawThumbnailMarks;
 
+        // Unity caches thumbnails until a reimport (a new package version or a stale cache keeps the old picture), so
+        // .wav thumbnails are drawn here, over the icon, from the file itself; redrawn when the file changes.
+        private const long LIVE_THUMB_MAX_BYTES = 16L * 1024 * 1024; // bigger files keep Unity's own
+        private const int LIVE_THUMB_SIZE = 128;
+        private static readonly Dictionary<string, (long stamp, Texture2D texture)> _liveThumbs = new Dictionary<string, (long, Texture2D)>();
+
+        private static void DrawLiveThumbnail(string guid, Rect icon)
+        {
+            if (!ClipEditorSettings.Thumbnails)
+                return;
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            if (!path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+                return;
+            var info = new FileInfo(path);
+            if (info.Length > LIVE_THUMB_MAX_BYTES)
+                return;
+            long stamp = info.LastWriteTimeUtc.Ticks ^ info.Length;
+            if (!_liveThumbs.TryGetValue(guid, out var cached) || cached.stamp != stamp || cached.texture == null)
+            {
+                if (cached.texture != null)
+                    UnityEngine.Object.DestroyImmediate(cached.texture);
+                Texture2D texture = WaveThumbnail(path, LIVE_THUMB_SIZE, LIVE_THUMB_SIZE);
+                if (texture != null)
+                    texture.hideFlags = HideFlags.HideAndDontSave;
+                cached = (stamp, texture);
+                _liveThumbs[guid] = cached;
+            }
+            if (cached.texture != null)
+                GUI.DrawTexture(icon, cached.texture, ScaleMode.StretchToFill, false);
+        }
+
         private static void DrawThumbnailMarks(string guid, Rect item)
         {
             if (Event.current.type != EventType.Repaint || item.height <= 20f || !On) // list view: icon too small
                 return;
+            DrawLiveThumbnail(guid, new Rect(item.x, item.y, item.width, item.width));
             string saved = SessionState.GetString(KEY + guid, "");
             if (saved.Length == 0)
                 return;

@@ -15,7 +15,7 @@ https://github.com/ELI7VH/clip-editor-unity.git
 Or in `Packages/manifest.json`:
 
 ```json
-"com.waveloop.clipeditor": "https://github.com/ELI7VH/clip-editor-unity.git#v0.1.5"
+"com.waveloop.clipeditor": "https://github.com/ELI7VH/clip-editor-unity.git#v0.1.6"
 ```
 
 ## Use
