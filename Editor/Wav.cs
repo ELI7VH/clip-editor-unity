@@ -161,6 +161,10 @@ namespace WaveLoop.ClipEditor
                         b = pcm.NearestCrossing(offset, frames, b, snap);
                     if (b <= a)
                         b = Math.Min(frames, a + 1);
+                    // Length check: the cut may move each edge by at most the snap window.
+                    int expected = (int)Math.Round((to - from) * frames);
+                    if (Math.Abs((b - a) - expected) > 2 * snap + 1)
+                        throw new InvalidDataException($"Trim length check failed: {b - a} frames, expected about {expected}.");
                     offset += a * block;
                     size = (b - a) * block;
                     keptFrames = b - a;

@@ -35,11 +35,14 @@ namespace WaveLoop.ClipEditor
         private AudioClip Clip => target as AudioClip;
         private string Key => KEY + AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(target));
         private static bool On => ClipEditorSettings.Enabled;
-        private bool Single => On && targets.Length == 1 && Clip != null && Clip.samples > 0;
+        // Counted once in OnEnable: Unity forbids reading `targets` inside OnPreviewGUI (the multi-select grid).
+        private int _targetCount = 1;
+        private bool Single => On && _targetCount == 1 && Clip != null && Clip.samples > 0;
         private bool Marked => _start > 0 || _end < Clip.samples;
 
         private void OnEnable()
         {
+            _targetCount = targets.Length;
             CreateInner();
             LoadMarkers();
             EditorApplication.update += RepaintWhilePlaying;
@@ -230,6 +233,15 @@ namespace WaveLoop.ClipEditor
         {
             if (width < 2 || height < 2)
                 return null;
+            if (assetPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+            {
+                float[] mono = null;
+                try { mono = Wav.ReadMono(File.ReadAllBytes(assetPath), out _); }
+                catch { }
+                if (mono != null && mono.Length >= 2)
+                    return Thumbnail(width, height, mono.Length, (int p, out float lo, out float hi) => { lo = hi = mono[p]; });
+            }
+
             AudioImporter importer = AssetImporter.GetAtPath(assetPath) as AudioImporter;
             AudioClip clip = AssetDatabase.LoadAssetAtPath<AudioClip>(assetPath);
             if (importer == null || clip == null)
@@ -239,6 +251,23 @@ namespace WaveLoop.ClipEditor
             int points = data != null ? data.Length / (2 * channels) : 0;
             if (points < 2)
                 return null;
+            return Thumbnail(width, height, points, (int p, out float lo, out float hi) =>
+            {
+                lo = hi = 0f;
+                for (int c = 0; c < channels; c++)
+                {
+                    int at = (p * channels + c) * 2;
+                    lo = Mathf.Min(lo, Mathf.Min(data[at], data[at + 1]));
+                    hi = Mathf.Max(hi, Mathf.Max(data[at], data[at + 1]));
+                }
+            });
+        }
+
+        private delegate void PointRange(int point, out float lo, out float hi);
+
+        // Min / max of the points under each pixel column, centred, orange on dark.
+        private static Texture2D Thumbnail(int width, int height, int points, PointRange range)
+        {
 
             var pixels = new Color[width * height];
             for (int i = 0; i < pixels.Length; i++)
@@ -250,13 +279,9 @@ namespace WaveLoop.ClipEditor
                 float lo = 0f, hi = 0f;
                 for (int p = p0; p < p1 && p < points; p++)
                 {
-                    for (int c = 0; c < channels; c++)
-                    {
-                        int at = (p * channels + c) * 2;
-                        float a = data[at], b = data[at + 1];
-                        lo = Mathf.Min(lo, Mathf.Min(a, b));
-                        hi = Mathf.Max(hi, Mathf.Max(a, b));
-                    }
+                    range(p, out float a, out float b);
+                    lo = Mathf.Min(lo, a);
+                    hi = Mathf.Max(hi, b);
                 }
                 int y0 = Mathf.Clamp(Mathf.RoundToInt(mid + lo * half), 0, height - 1);
                 int y1 = Mathf.Clamp(Mathf.RoundToInt(mid + hi * half), 0, height - 1);
@@ -285,6 +310,13 @@ namespace WaveLoop.ClipEditor
             if (parts.Length < 3 || !int.TryParse(parts[0], out int start) || !int.TryParse(parts[1], out int end)
                 || !int.TryParse(parts[2], out int total) || total <= 0 || (start <= 0 && end >= total))
                 return;
+
+            AudioClip clip = AssetDatabase.LoadAssetAtPath<AudioClip>(AssetDatabase.GUIDToAssetPath(guid));
+            if (clip == null || clip.samples != total)
+            {
+                SessionState.EraseString(KEY + guid); // stale: the file's length changed
+                return;
+            }
 
             Rect icon = new Rect(item.x, item.y, item.width, item.width);
             float xs = icon.x + icon.width * start / total;
@@ -476,17 +508,9 @@ namespace WaveLoop.ClipEditor
 
         private void LoadMarkers()
         {
-            if (targets.Length != 1 || Clip == null)
+            if (_targetCount != 1 || Clip == null)
                 return;
-            int frames = Clip.samples;
-            _start = 0;
-            _end = frames;
-            string[] parts = SessionState.GetString(Key, "").Split(',');
-            if (frames > 0 && parts.Length >= 2 && int.TryParse(parts[0], out int s) && int.TryParse(parts[1], out int e))
-            {
-                _end = Mathf.Clamp(e, 1, frames);
-                _start = Mathf.Clamp(s, 0, _end - 1);
-            }
+            ReadMarks(Clip, out _start, out _end);
         }
 
         // start,end,total frames (the total lets the Project window draw the marks without loading the clip)
@@ -496,7 +520,7 @@ namespace WaveLoop.ClipEditor
             EditorApplication.RepaintProjectWindow();
         }
 
-        private bool Multi => On && targets.Length > 1;
+        private bool Multi => On && _targetCount > 1;
 
         public override void OnPreviewSettings()
         {
@@ -635,9 +659,16 @@ namespace WaveLoop.ClipEditor
             int frames = clip.samples;
             start = 0;
             end = frames;
-            string[] parts = SessionState.GetString(KeyOf(clip), "").Split(',');
+            string key = KeyOf(clip);
+            string[] parts = SessionState.GetString(key, "").Split(',');
             if (frames <= 0 || parts.Length < 2 || !int.TryParse(parts[0], out int s) || !int.TryParse(parts[1], out int e))
                 return false;
+            // Marks are saved with the clip's length; if the file changed since (trimmed elsewhere), they're stale.
+            if (parts.Length >= 3 && int.TryParse(parts[2], out int total) && total != frames)
+            {
+                SessionState.EraseString(key);
+                return false;
+            }
             end = Mathf.Clamp(e, 1, frames);
             start = Mathf.Clamp(s, 0, end - 1);
             return start > 0 || end < frames;

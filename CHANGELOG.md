@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5] - 2026-12-04
+
+- Thumbnails of .wav files are drawn from the file's own samples (Unity's internal table stretched stereo clips 2x, worst after a trim).
+- Marks whose saved clip length no longer matches the file are dropped (preview, grid and thumbnails).
+- TRIM checks the new length (within the snap window) before writing.
+- No more "targets array should not be used inside OnPreviewGUI" error with several clips selected.
+
 ## [0.1.4] - 2026-12-04
 
 - MONO is now SUM.
