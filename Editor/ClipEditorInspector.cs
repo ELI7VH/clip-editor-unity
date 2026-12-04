@@ -1,0 +1,462 @@
+#if !CLIP_EDITOR_OFF
+using System;
+using System.IO;
+using System.Reflection;
+using UnityEditor;
+using UnityEngine;
+
+namespace WaveLoop.ClipEditor
+{
+    // Start / end markers on every AudioClip's preview. Drag them, or Ctrl-click (Cmd on Mac) / Alt-click to place
+    // them. TRIM, NORM, MONO / L / R rewrite the source .wav in place (same GUID). Markers live in SessionState per
+    // clip and never touch the .meta. Unity's own AudioClipInspector is wrapped and still draws, plays and scrubs;
+    // if it can't be found (an internal renamed in a future Unity) the clip gets the default inspector instead of
+    // an error.
+    [CustomEditor(typeof(AudioClip)), CanEditMultipleObjects]
+    public class ClipEditorInspector : Editor
+    {
+        private const float GRAB_PX = 6f;
+        private const string KEY = "WaveLoop.ClipEditor.";
+        // UltraKit SILVER
+        private static readonly Color MARKER = new Color32(0xE2, 0xE5, 0xE9, 0xFF);
+        private static readonly Color CUT = new Color32(0x0C, 0x0C, 0x0D, 0xC0);
+        private static readonly Color DANGER = new Color32(0xEB, 0x42, 0x4D, 0xFF);
+        private static readonly Color THUMB_GROUND = new Color32(0x2A, 0x2A, 0x2C, 0xFF);
+        private static readonly Color THUMB_WAVE = new Color32(0xFF, 0x8C, 0x14, 0xFF);
+
+        private Editor _inner;
+        private int _start;
+        private int _end;
+        private int _dragging = -1; // 0 start, 1 end
+        private bool _hovering;
+
+        private AudioClip Clip => target as AudioClip;
+        private string Key => KEY + AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(target));
+        private static bool On => ClipEditorSettings.Enabled;
+        private bool Single => On && targets.Length == 1 && Clip != null && Clip.samples > 0;
+        private bool Marked => _start > 0 || _end < Clip.samples;
+
+        private void OnEnable()
+        {
+            CreateInner();
+            LoadMarkers();
+        }
+
+        private void OnDisable()
+        {
+            if (_inner != null)
+                DestroyImmediate(_inner);
+        }
+
+        // ---- Unity's built-in inspector, found by reflection ----------------------------------------------------
+
+        private static Type _builtIn;
+        private static bool _builtInLooked;
+
+        private static Type BuiltIn
+        {
+            get
+            {
+                if (_builtInLooked)
+                    return _builtIn;
+                _builtInLooked = true;
+                try
+                {
+                    Type t = typeof(Editor).Assembly.GetType("UnityEditor.AudioClipInspector");
+                    if (t != null && typeof(Editor).IsAssignableFrom(t) && t != typeof(ClipEditorInspector))
+                        _builtIn = t;
+                }
+                catch (Exception) { }
+                if (_builtIn == null)
+                    Debug.LogWarning("Clip Editor: UnityEditor.AudioClipInspector not found; markers only, no built-in preview.");
+                return _builtIn;
+            }
+        }
+
+        private void CreateInner()
+        {
+            if (_inner != null)
+                DestroyImmediate(_inner);
+            _inner = null;
+            if (BuiltIn == null)
+                return;
+            try { _inner = CreateEditor(targets, BuiltIn); }
+            catch (Exception ex) { Debug.LogWarning("Clip Editor: built-in preview unavailable. " + ex.Message); }
+        }
+
+        public override void OnInspectorGUI()
+        {
+            if (_inner != null)
+                _inner.OnInspectorGUI();
+            else
+                base.OnInspectorGUI();
+        }
+
+        public override bool HasPreviewGUI() => _inner != null ? _inner.HasPreviewGUI() : Single;
+        public override GUIContent GetPreviewTitle() => _inner != null ? _inner.GetPreviewTitle() : base.GetPreviewTitle();
+        public override string GetInfoString() => _inner != null ? _inner.GetInfoString() : base.GetInfoString();
+        // Redrawn every frame while the pointer is over the preview, so the Ctrl / Alt ghost follows it.
+        public override bool RequiresConstantRepaint() =>
+            _hovering || _armed != null && Armed(_armed) || (_inner != null && _inner.RequiresConstantRepaint());
+
+        // ---- Project window -------------------------------------------------------------------------------------
+
+        // Thumbnail: the waveform from Unity's min/max table. Falls back to the built-in (or the icon) when
+        // thumbnails are off or the table can't be read.
+        public override Texture2D RenderStaticPreview(string assetPath, UnityEngine.Object[] subAssets, int width, int height)
+        {
+            if (On && ClipEditorSettings.Thumbnails)
+            {
+                Texture2D wave = WaveThumbnail(assetPath, width, height);
+                if (wave != null)
+                    return wave;
+            }
+            return _inner != null ? _inner.RenderStaticPreview(assetPath, subAssets, width, height)
+                                  : base.RenderStaticPreview(assetPath, subAssets, width, height);
+        }
+
+        private static MethodInfo _minMax;
+        private static bool _minMaxLooked;
+
+        // UnityEditor.AudioUtil.GetMinMaxData(AudioImporter): per point, per channel, a (max, min) pair.
+        private static float[] MinMaxData(AudioImporter importer)
+        {
+            if (!_minMaxLooked)
+            {
+                _minMaxLooked = true;
+                try
+                {
+                    Type util = typeof(Editor).Assembly.GetType("UnityEditor.AudioUtil");
+                    _minMax = util?.GetMethod("GetMinMaxData", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+                        null, new[] { typeof(AudioImporter) }, null);
+                    if (_minMax != null && _minMax.ReturnType != typeof(float[]))
+                        _minMax = null;
+                }
+                catch (Exception) { _minMax = null; }
+            }
+            if (_minMax == null)
+                return null;
+            try { return _minMax.Invoke(null, new object[] { importer }) as float[]; }
+            catch (Exception) { return null; }
+        }
+
+        private static Texture2D WaveThumbnail(string assetPath, int width, int height)
+        {
+            if (width < 2 || height < 2)
+                return null;
+            AudioImporter importer = AssetImporter.GetAtPath(assetPath) as AudioImporter;
+            AudioClip clip = AssetDatabase.LoadAssetAtPath<AudioClip>(assetPath);
+            if (importer == null || clip == null)
+                return null;
+            float[] data = MinMaxData(importer);
+            int channels = Mathf.Max(1, clip.channels);
+            int points = data != null ? data.Length / (2 * channels) : 0;
+            if (points < 2)
+                return null;
+
+            var pixels = new Color[width * height];
+            for (int i = 0; i < pixels.Length; i++)
+                pixels[i] = THUMB_GROUND;
+            float mid = (height - 1) * 0.5f, half = (height - 2) * 0.5f;
+            for (int x = 0; x < width; x++)
+            {
+                int p0 = x * points / width, p1 = Mathf.Max(p0 + 1, (x + 1) * points / width);
+                float lo = 0f, hi = 0f;
+                for (int p = p0; p < p1 && p < points; p++)
+                {
+                    for (int c = 0; c < channels; c++)
+                    {
+                        int at = (p * channels + c) * 2;
+                        float a = data[at], b = data[at + 1];
+                        lo = Mathf.Min(lo, Mathf.Min(a, b));
+                        hi = Mathf.Max(hi, Mathf.Max(a, b));
+                    }
+                }
+                int y0 = Mathf.Clamp(Mathf.RoundToInt(mid + lo * half), 0, height - 1);
+                int y1 = Mathf.Clamp(Mathf.RoundToInt(mid + hi * half), 0, height - 1);
+                for (int y = y0; y <= y1; y++)
+                    pixels[y * width + x] = THUMB_WAVE;
+            }
+
+            var texture = new Texture2D(width, height, TextureFormat.RGBA32, false);
+            texture.SetPixels(pixels);
+            texture.Apply();
+            return texture;
+        }
+
+        // Grid view: faint start / end lines on the thumbnail, the parts outside them darkened.
+        [InitializeOnLoadMethod]
+        private static void HookProjectWindow() => EditorApplication.projectWindowItemOnGUI += DrawThumbnailMarks;
+
+        private static void DrawThumbnailMarks(string guid, Rect item)
+        {
+            if (Event.current.type != EventType.Repaint || item.height <= 20f || !On) // list view: icon too small
+                return;
+            string saved = SessionState.GetString(KEY + guid, "");
+            if (saved.Length == 0)
+                return;
+            string[] parts = saved.Split(',');
+            if (parts.Length < 3 || !int.TryParse(parts[0], out int start) || !int.TryParse(parts[1], out int end)
+                || !int.TryParse(parts[2], out int total) || total <= 0 || (start <= 0 && end >= total))
+                return;
+
+            Rect icon = new Rect(item.x, item.y, item.width, item.width);
+            float xs = icon.x + icon.width * start / total;
+            float xe = icon.x + icon.width * end / total;
+            EditorGUI.DrawRect(new Rect(icon.x, icon.y, xs - icon.x, icon.height), CUT);
+            EditorGUI.DrawRect(new Rect(xe, icon.y, icon.xMax - xe, icon.height), CUT);
+            Color line = MARKER;
+            line.a = 0.5f;
+            EditorGUI.DrawRect(new Rect(xs, icon.y, 1f, icon.height), line);
+            EditorGUI.DrawRect(new Rect(xe - 1f, icon.y, 1f, icon.height), line);
+        }
+
+        // ---- markers --------------------------------------------------------------------------------------------
+
+        private void LoadMarkers()
+        {
+            if (targets.Length != 1 || Clip == null)
+                return;
+            int frames = Clip.samples;
+            _start = 0;
+            _end = frames;
+            string[] parts = SessionState.GetString(Key, "").Split(',');
+            if (frames > 0 && parts.Length >= 2 && int.TryParse(parts[0], out int s) && int.TryParse(parts[1], out int e))
+            {
+                _end = Mathf.Clamp(e, 1, frames);
+                _start = Mathf.Clamp(s, 0, _end - 1);
+            }
+        }
+
+        // start,end,total frames (the total lets the Project window draw the marks without loading the clip)
+        private void SaveMarkers()
+        {
+            SessionState.SetString(Key, _start + "," + _end + "," + Clip.samples);
+            EditorApplication.RepaintProjectWindow();
+        }
+
+        public override void OnPreviewSettings()
+        {
+            if (_inner != null)
+                _inner.OnPreviewSettings();
+            if (!Single)
+                return;
+
+            using (new EditorGUI.DisabledScope(!Marked))
+            {
+                if (GUILayout.Button("RESET", EditorStyles.toolbarButton))
+                {
+                    _start = 0;
+                    _end = Clip.samples;
+                    SaveMarkers();
+                }
+                if (ConfirmButton("TRIM"))
+                    Trim();
+            }
+
+            GUILayout.Space(6f);
+            if (ConfirmButton("NORM"))
+                Rewrite("NORM", wav => Wav.Normalize(wav));
+
+            if (Clip.channels == 2)
+            {
+                GUILayout.Space(6f);
+                if (ConfirmButton("MONO"))
+                    Rewrite("MONO", wav => Wav.ToMono(wav, -1));
+                if (ConfirmButton("L"))
+                    Rewrite("L", wav => Wav.ToMono(wav, 0));
+                if (ConfirmButton("R"))
+                    Rewrite("R", wav => Wav.ToMono(wav, 1));
+            }
+        }
+
+        // Two clicks: the first arms it (red, "?"), the second within ARM_SECONDS runs it. Arming another disarms.
+        private const double ARM_SECONDS = 3.0;
+        private string _armed;
+        private double _armedAt;
+
+        private bool Armed(string label) => _armed == label && EditorApplication.timeSinceStartup - _armedAt < ARM_SECONDS;
+
+        private bool ConfirmButton(string label)
+        {
+            bool armed = Armed(label);
+            GUIStyle style = EditorStyles.toolbarButton;
+            if (armed)
+                style = new GUIStyle(style) { normal = { textColor = DANGER }, hover = { textColor = DANGER }, active = { textColor = DANGER } };
+            Color background = GUI.backgroundColor;
+            if (armed)
+                GUI.backgroundColor = DANGER;
+            bool clicked = GUILayout.Button(armed ? label + "?" : label, style);
+            GUI.backgroundColor = background;
+            if (!clicked)
+                return false;
+            if (armed)
+            {
+                _armed = null;
+                return true;
+            }
+            _armed = label;
+            _armedAt = EditorApplication.timeSinceStartup;
+            return false;
+        }
+
+        public override void OnPreviewGUI(Rect r, GUIStyle background)
+        {
+            if (_inner != null)
+                _inner.OnPreviewGUI(r, background);
+            if (Single && Event.current.type == EventType.Repaint)
+                DrawMarkers(r);
+        }
+
+        public override void OnInteractivePreviewGUI(Rect r, GUIStyle background)
+        {
+            Event e = Event.current;
+            if (e.type == EventType.MouseLeaveWindow)
+                _hovering = false;
+            else if (e.type != EventType.Layout && e.type != EventType.Used)
+                _hovering = Single && r.Contains(e.mousePosition);
+
+            if (Single)
+                HandleMouse(r); // before the built-in, so a grabbed marker doesn't also scrub
+            if (_inner != null)
+                _inner.OnInteractivePreviewGUI(r, background);
+            if (Single && e.type == EventType.Repaint)
+            {
+                DrawMarkers(r);
+                DrawGhost(r, e);
+            }
+        }
+
+        // Holding Ctrl (start) or Alt (end) over the waveform: a faint marker where a click would put it.
+        private void DrawGhost(Rect r, Event e)
+        {
+            if (_dragging >= 0 || !r.Contains(e.mousePosition) || !(EditorGUI.actionKey || e.alt))
+                return;
+            int frames = Clip.samples;
+            int frame = Mathf.RoundToInt(Mathf.InverseLerp(r.x, r.xMax, e.mousePosition.x) * frames);
+            bool start = EditorGUI.actionKey;
+            frame = start ? Mathf.Clamp(frame, 0, _end - 1) : Mathf.Clamp(frame, _start + 1, frames);
+            Color ghost = MARKER;
+            ghost.a = 0.45f;
+            DrawMarker(r, X(r, frame, frames), ghost, Seconds(frame), !start);
+        }
+
+        private static float X(Rect r, int frame, int frames) => r.x + r.width * frame / Mathf.Max(1, frames);
+
+        private void DrawMarkers(Rect r)
+        {
+            int frames = Clip.samples;
+            float xs = X(r, _start, frames);
+            float xe = X(r, _end, frames);
+            EditorGUI.DrawRect(new Rect(r.x, r.y, xs - r.x, r.height), CUT);
+            EditorGUI.DrawRect(new Rect(xe, r.y, r.xMax - xe, r.height), CUT);
+            DrawMarker(r, xs, MARKER, Seconds(_start), false);
+            DrawMarker(r, xe, MARKER, Seconds(_end), true);
+        }
+
+        private string Seconds(int frame) => (frame / (float)Mathf.Max(1, Clip.frequency)).ToString("0.000");
+
+        private static void DrawMarker(Rect r, float x, Color color, string label, bool labelLeft)
+        {
+            EditorGUI.DrawRect(new Rect(x - 1f, r.y, 2f, r.height), color);
+            EditorGUI.DrawRect(new Rect(x - 5f, r.y, 10f, 6f), color); // handle
+            GUIStyle style = new GUIStyle(EditorStyles.miniLabel) { normal = { textColor = color } };
+            if (labelLeft)
+                style.alignment = TextAnchor.UpperRight;
+            Rect labelRect = labelLeft ? new Rect(x - 63f, r.y + 6f, 60f, 14f) : new Rect(x + 3f, r.y + 6f, 60f, 14f);
+            GUI.Label(labelRect, label, style);
+        }
+
+        private void HandleMouse(Rect r)
+        {
+            int frames = Clip.samples;
+            float xs = X(r, _start, frames);
+            float xe = X(r, _end, frames);
+            EditorGUIUtility.AddCursorRect(new Rect(xs - GRAB_PX, r.y, GRAB_PX * 2f, r.height), MouseCursor.ResizeHorizontal);
+            EditorGUIUtility.AddCursorRect(new Rect(xe - GRAB_PX, r.y, GRAB_PX * 2f, r.height), MouseCursor.ResizeHorizontal);
+
+            int id = GUIUtility.GetControlID(FocusType.Passive);
+            Event e = Event.current;
+            switch (e.GetTypeForControl(id))
+            {
+                case EventType.MouseDown when e.button == 0 && r.Contains(e.mousePosition) && (EditorGUI.actionKey || e.alt):
+                    _dragging = EditorGUI.actionKey ? 0 : 1;
+                    Drag(r, e.mousePosition.x, frames);
+                    GUIUtility.hotControl = id;
+                    e.Use();
+                    break;
+
+                case EventType.MouseDown when e.button == 0 && r.Contains(e.mousePosition):
+                    float toStart = Mathf.Abs(e.mousePosition.x - xs);
+                    float toEnd = Mathf.Abs(e.mousePosition.x - xe);
+                    if (Mathf.Min(toStart, toEnd) > GRAB_PX)
+                        return; // not on a marker: the built-in preview scrubs
+                    _dragging = toStart < toEnd || (toStart == toEnd && e.mousePosition.x < xs) ? 0 : 1;
+                    GUIUtility.hotControl = id;
+                    e.Use();
+                    break;
+
+                case EventType.MouseDrag when GUIUtility.hotControl == id:
+                    Drag(r, e.mousePosition.x, frames);
+                    e.Use();
+                    break;
+
+                case EventType.MouseUp when GUIUtility.hotControl == id:
+                    GUIUtility.hotControl = 0;
+                    _dragging = -1;
+                    SaveMarkers();
+                    e.Use();
+                    break;
+            }
+        }
+
+        private void Drag(Rect r, float mouseX, int frames)
+        {
+            int frame = Mathf.RoundToInt(Mathf.InverseLerp(r.x, r.xMax, mouseX) * frames);
+            if (_dragging == 0)
+                _start = Mathf.Clamp(frame, 0, _end - 1);
+            else
+                _end = Mathf.Clamp(frame, _start + 1, frames);
+        }
+
+        // ---- rewrite --------------------------------------------------------------------------------------------
+
+        private void Trim()
+        {
+            double from = _start / (double)Clip.samples, to = _end / (double)Clip.samples;
+            Rewrite("TRIM", wav => Wav.Trim(wav, from, to), resetMarks: true);
+        }
+
+        // Rewrites the source .wav in place (same GUID), reimports and refreshes the preview. resetMarks: the marks
+        // go back to the whole clip (cleared before the reimport, so an inspector rebuilt during it starts clean).
+        private void Rewrite(string verb, Func<byte[], byte[]> change, bool resetMarks = false)
+        {
+            string path = AssetDatabase.GetAssetPath(target);
+            if (!path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+            {
+                EditorUtility.DisplayDialog(verb, "Only .wav files.", "OK");
+                return;
+            }
+            try
+            {
+                byte[] result = change(File.ReadAllBytes(path));
+                Wav.Parse(result); // never write a file that doesn't parse back
+                File.WriteAllBytes(path, result);
+            }
+            catch (Exception ex)
+            {
+                EditorUtility.DisplayDialog(verb, ex.Message, "OK");
+                return;
+            }
+
+            if (resetMarks)
+                SessionState.EraseString(Key);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            CreateInner(); // drop the built-in preview's cached waveform
+            LoadMarkers();
+            Repaint();
+            EditorApplication.RepaintProjectWindow();
+        }
+    }
+}
+#endif

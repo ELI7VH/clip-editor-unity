@@ -1,0 +1,11 @@
+# Changelog
+
+## [0.1.0] - 2026-12-04
+
+- Start / end markers on the AudioClip preview: drag, Ctrl/Cmd-click start, Alt-click end, hover ghost.
+- TRIM: edges snap to a zero crossing within 5 ms, then 1 ms half-cosine fades.
+- NORM: peak to -1 dBFS. MONO / L / R for stereo files.
+- Two-click confirm on every destructive button.
+- Waveform thumbnails and trim marks in the Project window.
+- Preferences > Clip Editor and Tools > Clip Editor: Enabled, Thumbnails, Replace AudioClip Inspector.
+- Falls back to the default inspector if Unity's internal AudioClipInspector or AudioUtil.GetMinMaxData is missing.
