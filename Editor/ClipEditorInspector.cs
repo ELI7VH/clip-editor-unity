@@ -37,12 +37,19 @@ namespace WaveLoop.ClipEditor
         private static bool On => ClipEditorSettings.Enabled;
         // Counted once in OnEnable: Unity forbids reading `targets` inside OnPreviewGUI (the multi-select grid).
         private int _targetCount = 1;
+        private readonly List<AudioClip> _clips = new List<AudioClip>(); // the selection, also counted in OnEnable
         private bool Single => On && _targetCount == 1 && Clip != null && Clip.samples > 0;
         private bool Marked => _start > 0 || _end < Clip.samples;
 
         private void OnEnable()
         {
             _targetCount = targets.Length;
+            _clips.Clear();
+            foreach (UnityEngine.Object t in targets)
+            {
+                if (t is AudioClip c)
+                    _clips.Add(c);
+            }
             CreateInner();
             LoadMarkers();
             EditorApplication.update += RepaintWhilePlaying;
@@ -764,6 +771,8 @@ namespace WaveLoop.ClipEditor
                 _referenceTargetIndex ??= typeof(Editor).GetProperty("referenceTargetIndex", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                 try { _referenceTargetIndex?.SetValue(_inner, _referenceTargetIndex.GetValue(this)); }
                 catch { }
+                if (Clip != null && Clip.samples > 0 && GroupMarkMouse(r)) // Unity may route cell input to either path
+                    return;
                 if (interactive)
                     _inner.OnInteractivePreviewGUI(r, background);
                 else
@@ -794,6 +803,54 @@ namespace WaveLoop.ClipEditor
                 float x = r.x + r.width * (float)(SmoothSample(sample, true, Clip.frequency) / frames);
                 EditorGUI.DrawRect(new Rect(x - 0.5f, r.y, 1f, r.height), Color.white);
             }
+        }
+
+        // In the grid: Ctrl-click (Cmd on Mac) sets the start mark, Alt-click the end mark, on EVERY selected clip,
+        // at the time clicked in this cell (clamped to each clip's length), replacing their marks; drag to move.
+        private int _groupDragging = -1; // 0 start, 1 end
+
+        private bool GroupMarkMouse(Rect r)
+        {
+            Event e = Event.current;
+            int id = GUIUtility.GetControlID(FocusType.Passive);
+            switch (e.GetTypeForControl(id))
+            {
+                case EventType.MouseDown when e.button == 0 && r.Contains(e.mousePosition) && (EditorGUI.actionKey || e.alt):
+                    _groupDragging = EditorGUI.actionKey ? 0 : 1;
+                    GUIUtility.hotControl = id;
+                    SetGroupMark(Mathf.InverseLerp(r.x, r.xMax, e.mousePosition.x) * Clip.length);
+                    e.Use();
+                    return true;
+                case EventType.MouseDrag when GUIUtility.hotControl == id:
+                    SetGroupMark(Mathf.InverseLerp(r.x, r.xMax, e.mousePosition.x) * Clip.length);
+                    e.Use();
+                    return true;
+                case EventType.MouseUp when GUIUtility.hotControl == id:
+                    GUIUtility.hotControl = 0;
+                    _groupDragging = -1;
+                    e.Use();
+                    return true;
+            }
+            return false;
+        }
+
+        private void SetGroupMark(float seconds)
+        {
+            foreach (AudioClip c in _clips)
+            {
+                int frames = c.samples;
+                if (frames <= 0)
+                    continue;
+                ReadMarks(c, out int start, out int end);
+                int frame = Mathf.Clamp(Mathf.RoundToInt(seconds * c.frequency), 0, frames);
+                if (_groupDragging == 0)
+                    start = Mathf.Clamp(frame, 0, end - 1);
+                else
+                    end = Mathf.Clamp(frame, start + 1, frames);
+                SessionState.SetString(KeyOf(c), start + "," + end + "," + frames);
+            }
+            Repaint();
+            EditorApplication.RepaintProjectWindow();
         }
 
         public override void OnInteractivePreviewGUI(Rect r, GUIStyle background)

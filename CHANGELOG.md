@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.8] - 2026-12-04
+
+- Multi-select grid: Ctrl-click / Alt-click (or drag) on any cell sets the start / end mark on every selected clip at that time (clamped to each clip's length).
+
 ## [0.1.7] - 2026-12-04
 
 - Multi-select grid: each cell draws its own clip's waveform; the clip random play picked gets a faint outline and its playhead.
