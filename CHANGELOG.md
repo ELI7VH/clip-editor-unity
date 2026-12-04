@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.4] - 2026-12-04
+
+- MONO is now SUM.
+- Tooltips on every button.
+- Several clips selected: each grid cell shows its marks; RESET, TRIM, NORM, SUM, L, R act on every clip they apply to; play picks a random clip (never the same twice in a row) from its start mark to its end mark.
+
 ## [0.1.3] - 2026-12-04
 
 - Play stays between the marks: starts at the start mark, stops at the end mark (or loops back with Unity's loop on).

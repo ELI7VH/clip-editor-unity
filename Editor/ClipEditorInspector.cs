@@ -59,6 +59,12 @@ namespace WaveLoop.ClipEditor
         // end mark stops, or goes back to the start when Unity's loop button is on.
         private void KeepPlaybackInMarks(int sample)
         {
+            if (Multi)
+            {
+                if (_playing != null && ReadMarks(_playing, out _, out int end) && sample >= end)
+                    StopPreview();
+                return;
+            }
             if (!Single || !Marked)
                 return;
             if (sample < _start)
@@ -490,44 +496,151 @@ namespace WaveLoop.ClipEditor
             EditorApplication.RepaintProjectWindow();
         }
 
+        private bool Multi => On && targets.Length > 1;
+
         public override void OnPreviewSettings()
         {
+            if (Multi)
+            {
+                MultiSettings(); // its own play button replaces Unity's
+                return;
+            }
             if (_inner != null)
                 _inner.OnPreviewSettings();
             if (!Single)
                 return;
 
-            bool fft = GUILayout.Toggle(ClipEditorSettings.Fft, "FFT", EditorStyles.toolbarButton);
+            bool fft = GUILayout.Toggle(ClipEditorSettings.Fft, new GUIContent("FFT", "Spectrum waterfall"), EditorStyles.toolbarButton);
             if (fft != ClipEditorSettings.Fft)
                 ClipEditorSettings.Fft = fft;
             GUILayout.Space(6f);
 
             using (new EditorGUI.DisabledScope(!Marked))
             {
-                if (GUILayout.Button("RESET", EditorStyles.toolbarButton))
+                if (GUILayout.Button(new GUIContent("RESET", "Marks back to the ends"), EditorStyles.toolbarButton))
                 {
                     _start = 0;
                     _end = Clip.samples;
                     SaveMarkers();
                 }
-                if (ConfirmButton("TRIM"))
+                if (ConfirmButton("TRIM", "Cut to the marks"))
                     Trim();
             }
 
             GUILayout.Space(6f);
-            if (ConfirmButton("NORM"))
+            if (ConfirmButton("NORM", "Peak to -1 dB"))
                 Rewrite("NORM", wav => Wav.Normalize(wav));
 
             if (Clip.channels == 2)
             {
                 GUILayout.Space(6f);
-                if (ConfirmButton("MONO"))
-                    Rewrite("MONO", wav => Wav.ToMono(wav, -1));
-                if (ConfirmButton("L"))
+                if (ConfirmButton("SUM", "L + R to mono"))
+                    Rewrite("SUM", wav => Wav.ToMono(wav, -1));
+                if (ConfirmButton("L", "Left to mono"))
                     Rewrite("L", wav => Wav.ToMono(wav, 0));
-                if (ConfirmButton("R"))
+                if (ConfirmButton("R", "Right to mono"))
                     Rewrite("R", wav => Wav.ToMono(wav, 1));
             }
+        }
+
+        // Several clips selected: the same buttons, each acting on every selected clip it applies to
+        // (TRIM on the marked ones, SUM / L / R on the stereo ones).
+        private void MultiSettings()
+        {
+            var clips = new List<AudioClip>();
+            foreach (UnityEngine.Object t in targets)
+            {
+                if (t is AudioClip c && c.samples > 0)
+                    clips.Add(c);
+            }
+            int marked = 0, stereo = 0;
+            foreach (AudioClip c in clips)
+            {
+                if (ReadMarks(c, out _, out _))
+                    marked++;
+                if (c.channels == 2)
+                    stereo++;
+            }
+
+            GUIContent play = EditorGUIUtility.IconContent("PlayButton");
+            play.tooltip = "Random clip, like in game";
+            if (GUILayout.Button(play, EditorStyles.toolbarButton) && clips.Count > 0)
+                PlayRandom(clips);
+
+            GUILayout.Space(6f);
+            using (new EditorGUI.DisabledScope(marked == 0))
+            {
+                if (GUILayout.Button(new GUIContent("RESET", $"Marks back to the ends ({marked})"), EditorStyles.toolbarButton))
+                {
+                    foreach (AudioClip c in clips)
+                        SessionState.EraseString(KeyOf(c));
+                    EditorApplication.RepaintProjectWindow();
+                }
+                if (ConfirmButton("TRIM", $"Cut to the marks ({marked})"))
+                    RewriteEach("TRIM", clips, c => ReadMarks(c, out int s0, out int e0)
+                        ? wav => Wav.Trim(wav, s0 / (double)c.samples, e0 / (double)c.samples) : null, resetMarks: true);
+            }
+
+            GUILayout.Space(6f);
+            if (ConfirmButton("NORM", $"Peak to -1 dB ({clips.Count})"))
+                RewriteEach("NORM", clips, c => wav => Wav.Normalize(wav));
+
+            if (stereo > 0)
+            {
+                GUILayout.Space(6f);
+                if (ConfirmButton("SUM", $"L + R to mono ({stereo})"))
+                    RewriteEach("SUM", clips, c => c.channels == 2 ? wav => Wav.ToMono(wav, -1) : null);
+                if (ConfirmButton("L", $"Left to mono ({stereo})"))
+                    RewriteEach("L", clips, c => c.channels == 2 ? wav => Wav.ToMono(wav, 0) : null);
+                if (ConfirmButton("R", $"Right to mono ({stereo})"))
+                    RewriteEach("R", clips, c => c.channels == 2 ? wav => Wav.ToMono(wav, 1) : null);
+            }
+        }
+
+        // One of the selected clips at random (never the one just played), from its start mark; KeepPlaybackInMarks
+        // stops it at its end mark.
+        private static AudioClip _lastRandom;
+        private AudioClip _playing;
+
+        private void PlayRandom(List<AudioClip> clips)
+        {
+            int i = UnityEngine.Random.Range(0, clips.Count);
+            if (clips.Count > 1 && clips[i] == _lastRandom)
+                i = (i + UnityEngine.Random.Range(1, clips.Count)) % clips.Count;
+            AudioClip clip = clips[i];
+            _lastRandom = clip;
+            _playing = clip;
+            ReadMarks(clip, out int start, out _);
+
+            StopPreview();
+            MethodInfo play = AudioUtilMethod("PlayPreviewClip");
+            if (play == null)
+                return;
+            var p = play.GetParameters();
+            object[] args = p.Length switch
+            {
+                1 => new object[] { clip },
+                2 => new object[] { clip, start },
+                _ => new object[] { clip, start, false },
+            };
+            try { play.Invoke(null, args); }
+            catch { }
+        }
+
+        private static string KeyOf(UnityEngine.Object o) => KEY + AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(o));
+
+        // A clip's saved marks, if they cut anything off.
+        private static bool ReadMarks(AudioClip clip, out int start, out int end)
+        {
+            int frames = clip.samples;
+            start = 0;
+            end = frames;
+            string[] parts = SessionState.GetString(KeyOf(clip), "").Split(',');
+            if (frames <= 0 || parts.Length < 2 || !int.TryParse(parts[0], out int s) || !int.TryParse(parts[1], out int e))
+                return false;
+            end = Mathf.Clamp(e, 1, frames);
+            start = Mathf.Clamp(s, 0, end - 1);
+            return start > 0 || end < frames;
         }
 
         // Two clicks: the first arms it (red, "?"), the second within ARM_SECONDS runs it. Arming another disarms.
@@ -537,7 +650,7 @@ namespace WaveLoop.ClipEditor
 
         private bool Armed(string label) => _armed == label && EditorApplication.timeSinceStartup - _armedAt < ARM_SECONDS;
 
-        private bool ConfirmButton(string label)
+        private bool ConfirmButton(string label, string tooltip)
         {
             bool armed = Armed(label);
             GUIStyle style = EditorStyles.toolbarButton;
@@ -546,7 +659,7 @@ namespace WaveLoop.ClipEditor
             Color background = GUI.backgroundColor;
             if (armed)
                 GUI.backgroundColor = DANGER;
-            bool clicked = GUILayout.Button(armed ? label + "?" : label, style);
+            bool clicked = GUILayout.Button(new GUIContent(armed ? label + "?" : label, armed ? "Click again" : tooltip), style);
             GUI.backgroundColor = background;
             if (!clicked)
                 return false;
@@ -569,6 +682,16 @@ namespace WaveLoop.ClipEditor
                 DrawSpectrogram(r);
                 DrawFftPlayhead(r);
                 DrawMarkers(r);
+            }
+            else if (Multi && Event.current.type == EventType.Repaint && Clip != null && ReadMarks(Clip, out int s, out int e))
+            {
+                // one cell of the multi-select grid (target is that cell's clip): its range, no labels
+                int frames = Clip.samples;
+                float xs = X(r, s, frames), xe = X(r, e, frames);
+                EditorGUI.DrawRect(new Rect(r.x, r.y, xs - r.x, r.height), CUT);
+                EditorGUI.DrawRect(new Rect(xe, r.y, r.xMax - xe, r.height), CUT);
+                EditorGUI.DrawRect(new Rect(xs - 0.5f, r.y, 1f, r.height), MARKER);
+                EditorGUI.DrawRect(new Rect(xe - 0.5f, r.y, 1f, r.height), MARKER);
             }
         }
 
@@ -691,6 +814,54 @@ namespace WaveLoop.ClipEditor
         {
             double from = _start / (double)Clip.samples, to = _end / (double)Clip.samples;
             Rewrite("TRIM", wav => Wav.Trim(wav, from, to), resetMarks: true);
+        }
+
+        // Rewrites each clip's .wav that `changeFor` gives a change for (null = skip), in one asset-editing batch.
+        private void RewriteEach(string verb, List<AudioClip> clips, Func<AudioClip, Func<byte[], byte[]>> changeFor, bool resetMarks = false)
+        {
+            var failed = new List<string>();
+            var done = new List<string>();
+            foreach (AudioClip clip in clips)
+            {
+                Func<byte[], byte[]> change = changeFor(clip);
+                string path = AssetDatabase.GetAssetPath(clip);
+                if (change == null)
+                    continue;
+                if (!path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+                {
+                    failed.Add(Path.GetFileName(path) + ": not a .wav");
+                    continue;
+                }
+                try
+                {
+                    byte[] result = change(File.ReadAllBytes(path));
+                    Wav.Parse(result);
+                    File.WriteAllBytes(path, result);
+                    if (resetMarks)
+                        SessionState.EraseString(KeyOf(clip));
+                    done.Add(path);
+                }
+                catch (Exception ex)
+                {
+                    failed.Add(Path.GetFileName(path) + ": " + ex.Message);
+                }
+            }
+
+            AssetDatabase.StartAssetEditing();
+            try
+            {
+                foreach (string path in done)
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            }
+            finally
+            {
+                AssetDatabase.StopAssetEditing();
+            }
+            CreateInner();
+            Repaint();
+            EditorApplication.RepaintProjectWindow();
+            if (failed.Count > 0)
+                EditorUtility.DisplayDialog(verb, string.Join("\n", failed), "OK");
         }
 
         // Rewrites the source .wav in place (same GUID), reimports and refreshes the preview. resetMarks: the marks

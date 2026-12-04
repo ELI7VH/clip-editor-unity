@@ -15,7 +15,7 @@ https://github.com/ELI7VH/clip-editor-unity.git
 Or in `Packages/manifest.json`:
 
 ```json
-"com.waveloop.clipeditor": "https://github.com/ELI7VH/clip-editor-unity.git#v0.1.3"
+"com.waveloop.clipeditor": "https://github.com/ELI7VH/clip-editor-unity.git#v0.1.4"
 ```
 
 ## Use
@@ -31,7 +31,7 @@ Select a `.wav`. In the preview:
 | **RESET** | Markers back to the whole clip |
 | **TRIM** | Cut to the markers. Edges snap to a zero crossing within 5 ms, then 1 ms fades |
 | **NORM** | Peak to -1 dBFS |
-| **MONO** / **L** / **R** | Stereo to one channel: average, left, right |
+| **SUM** / **L** / **R** | Stereo to one channel: average, left, right |
 
 Destructive buttons take two clicks: the first turns them red.
 
