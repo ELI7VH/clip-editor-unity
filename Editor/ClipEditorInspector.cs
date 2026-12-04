@@ -1,7 +1,9 @@
 #if !CLIP_EDITOR_OFF
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
 
@@ -97,7 +99,7 @@ namespace WaveLoop.ClipEditor
         public override string GetInfoString() => _inner != null ? _inner.GetInfoString() : base.GetInfoString();
         // Redrawn every frame while the pointer is over the preview, so the Ctrl / Alt ghost follows it.
         public override bool RequiresConstantRepaint() =>
-            _hovering || _armed != null && Armed(_armed) || (_inner != null && _inner.RequiresConstantRepaint());
+            _hovering || _armed != null && Armed(_armed) || FftPending || (_inner != null && _inner.RequiresConstantRepaint());
 
         // ---- Project window -------------------------------------------------------------------------------------
 
@@ -211,6 +213,119 @@ namespace WaveLoop.ClipEditor
             EditorGUI.DrawRect(new Rect(xe - 1f, icon.y, 1f, icon.height), line);
         }
 
+        // ---- FFT waterfall --------------------------------------------------------------------------------------
+
+        // UltraKit corridor tint: wake's silver with the blue channel * 0.75, added over the ground by sqrt(level).
+        private static readonly Color FFT_GROUND = new Color32(0x0C, 0x0C, 0x0D, 0xFF);
+        private static readonly Color FFT_TINT = new Color32(190, 193, 148, 0xFF);
+        private const int FFT_MAX_COLUMNS = 1024;
+
+        private sealed class Waterfall
+        {
+            public long Stamp;
+            public Task<float[,]> Job;
+            public Texture2D Texture;
+        }
+
+        private static readonly Dictionary<string, Waterfall> _waterfalls = new Dictionary<string, Waterfall>();
+
+        private bool FftPending =>
+            Single && ClipEditorSettings.Fft && _waterfalls.TryGetValue(Key, out var w) && w.Texture == null && w.Job != null;
+
+        // Over Unity's waveform, the whole preview: time across, 20 Hz at the bottom to 20 kHz at the top (log).
+        // Computed off the main thread once per file version; the waveform shows until it's ready.
+        private void DrawSpectrogram(Rect r)
+        {
+            if (!ClipEditorSettings.Fft)
+                return;
+            Texture2D texture = WaterfallTexture();
+            if (texture != null)
+                GUI.DrawTexture(r, texture, ScaleMode.StretchToFill, false);
+        }
+
+        private Texture2D WaterfallTexture()
+        {
+            string path = AssetDatabase.GetAssetPath(target);
+            long stamp = File.Exists(path) ? File.GetLastWriteTimeUtc(path).Ticks : 0;
+            if (_waterfalls.TryGetValue(Key, out Waterfall w) && w.Stamp == stamp)
+            {
+                if (w.Texture == null && w.Job != null && w.Job.IsCompleted)
+                {
+                    if (w.Job.Status == TaskStatus.RanToCompletion)
+                        w.Texture = ToTexture(w.Job.Result);
+                    w.Job = null;
+                }
+                return w.Texture;
+            }
+
+            if (w?.Texture != null)
+                DestroyImmediate(w.Texture);
+            w = new Waterfall { Stamp = stamp };
+            _waterfalls[Key] = w;
+            float[] mono = MonoSamples(path, out int rate);
+            if (mono == null)
+                return null;
+            int columns = Mathf.Clamp(mono.Length / 64, 1, FFT_MAX_COLUMNS);
+            w.Job = Task.Run(() => Spectrogram.Compute(mono, rate, columns));
+            return null;
+        }
+
+        // The .wav's own samples; for other files, the decoded clip if Unity keeps it decompressed.
+        private float[] MonoSamples(string path, out int rate)
+        {
+            rate = Clip.frequency;
+            try
+            {
+                if (path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+                    return Wav.ReadMono(File.ReadAllBytes(path), out rate);
+                if (Clip.loadType != AudioClipLoadType.DecompressOnLoad)
+                    return null;
+                int channels = Mathf.Max(1, Clip.channels);
+                var all = new float[Clip.samples * channels];
+                if (!Clip.GetData(all, 0))
+                    return null;
+                var mono = new float[Clip.samples];
+                for (int f = 0; f < mono.Length; f++)
+                {
+                    float sum = 0f;
+                    for (int c = 0; c < channels; c++)
+                        sum += all[f * channels + c];
+                    mono[f] = sum / channels;
+                }
+                return mono;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static Texture2D ToTexture(float[,] rows)
+        {
+            int columns = rows.GetLength(0), bars = rows.GetLength(1);
+            if (columns == 0 || bars == 0)
+                return null;
+            var pixels = new Color[columns * bars];
+            for (int c = 0; c < columns; c++)
+                for (int b = 0; b < bars; b++)
+                {
+                    float m = rows[c, b];
+                    float g = m > 0.02f ? Mathf.Sqrt(m) : 0f;
+                    Color px = FFT_GROUND + FFT_TINT * g;
+                    px.a = 1f;
+                    pixels[b * columns + c] = px; // row 0 is the bottom of the texture: low frequencies
+                }
+            var texture = new Texture2D(columns, bars, TextureFormat.RGBA32, false)
+            {
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
+            texture.SetPixels(pixels);
+            texture.Apply();
+            return texture;
+        }
+
         // ---- markers --------------------------------------------------------------------------------------------
 
         private void LoadMarkers()
@@ -241,6 +356,11 @@ namespace WaveLoop.ClipEditor
                 _inner.OnPreviewSettings();
             if (!Single)
                 return;
+
+            bool fft = GUILayout.Toggle(ClipEditorSettings.Fft, "FFT", EditorStyles.toolbarButton);
+            if (fft != ClipEditorSettings.Fft)
+                ClipEditorSettings.Fft = fft;
+            GUILayout.Space(6f);
 
             using (new EditorGUI.DisabledScope(!Marked))
             {
@@ -305,7 +425,10 @@ namespace WaveLoop.ClipEditor
             if (_inner != null)
                 _inner.OnPreviewGUI(r, background);
             if (Single && Event.current.type == EventType.Repaint)
+            {
+                DrawSpectrogram(r);
                 DrawMarkers(r);
+            }
         }
 
         public override void OnInteractivePreviewGUI(Rect r, GUIStyle background)
@@ -322,6 +445,7 @@ namespace WaveLoop.ClipEditor
                 _inner.OnInteractivePreviewGUI(r, background);
             if (Single && e.type == EventType.Repaint)
             {
+                DrawSpectrogram(r);
                 DrawMarkers(r);
                 DrawGhost(r, e);
             }

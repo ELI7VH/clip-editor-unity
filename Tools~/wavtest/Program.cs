@@ -18,6 +18,7 @@ public static class Program
             Run("norm " + c, () => WavChecks.Normalize(c));
             Run("mono " + c, () => WavChecks.Mono(c));
         }
+        Run("waterfall", WavChecks.Waterfall);
         Run("garbage", WavChecks.Garbage);
         Console.WriteLine($"{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;

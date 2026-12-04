@@ -183,6 +183,26 @@ namespace WaveLoop.ClipEditor
             return result;
         }
 
+        // All channels averaged, -1..1, plus the sample rate.
+        public static float[] ReadMono(byte[] wav, out int rate)
+        {
+            Header(wav, out int format, out int bits, out int channels, out int block, out rate, out var chunks);
+            var data = chunks.Find(c => c.id == "data");
+            if (data.id == null)
+                throw new InvalidDataException("No data chunk.");
+            var pcm = new Pcm(wav, format, bits, channels, block);
+            int bytes = bits / 8, frames = data.size / block;
+            var mono = new float[frames];
+            for (int f = 0; f < frames; f++)
+            {
+                double sum = 0;
+                for (int c = 0; c < channels; c++)
+                    sum += pcm.Get(data.offset + f * block + c * bytes);
+                mono[f] = (float)(sum / channels);
+            }
+            return mono;
+        }
+
         // ---- internals ----------------------------------------------------------------------------------------
 
         private struct Chunk

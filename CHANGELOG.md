@@ -2,6 +2,7 @@
 
 ## [0.1.0] - 2026-12-04
 
+- FFT switch: the preview shows an FFT waterfall (UltraKit analyser) instead of the waveform.
 - Start / end markers on the AudioClip preview: drag, Ctrl/Cmd-click start, Alt-click end, hover ghost.
 - TRIM: edges snap to a zero crossing within 5 ms, then 1 ms half-cosine fades.
 - NORM: peak to -1 dBFS. MONO / L / R for stereo files.

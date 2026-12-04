@@ -10,6 +10,7 @@ namespace WaveLoop.ClipEditor.Tests
         [TestCaseSource(nameof(Cases))] public void Trim(WavChecks.Case c) => WavChecks.Trim(c);
         [TestCaseSource(nameof(Cases))] public void Normalize(WavChecks.Case c) => WavChecks.Normalize(c);
         [TestCaseSource(nameof(Cases))] public void Mono(WavChecks.Case c) => WavChecks.Mono(c);
+        [Test] public void Waterfall() => WavChecks.Waterfall();
         [Test] public void Garbage() => WavChecks.Garbage();
     }
 }

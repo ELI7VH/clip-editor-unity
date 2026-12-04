@@ -27,6 +27,7 @@ Select a `.wav`. In the preview:
 | Drag a marker | Move start / end |
 | Ctrl-click (Cmd on Mac) | Start here |
 | Alt-click | End here |
+| **FFT** | Waveform / FFT waterfall (20 Hz bottom, 20 kHz top, log) |
 | **RESET** | Markers back to the whole clip |
 | **TRIM** | Cut to the markers. Edges snap to a zero crossing within 5 ms, then 1 ms fades |
 | **NORM** | Peak to -1 dBFS |
@@ -53,6 +54,8 @@ Preferences > Clip Editor, or Tools > Clip Editor:
   renames them, you get the default inspector and icon thumbnails instead of errors.
 - Supports 8-bit, 16/24/32-bit int, 32/64-bit float, plain or extensible WAV. `cue` and `smpl` chunks are dropped on
   trim; everything else is kept.
+- The waterfall is UltraKit's analyser: 8192-point Hann, 200 log bars, +4.5 dB/octave pink tilt about 1 kHz, 48 dB
+  under the clip's peak.
 - `Wav` (`WaveLoop.ClipEditor.Wav`) is plain C#: `Trim`, `Normalize`, `ToMono`, `Parse` on a byte array.
 
 ## Tests

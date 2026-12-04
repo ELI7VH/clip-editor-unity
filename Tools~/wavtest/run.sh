@@ -18,7 +18,7 @@ RSP="$OUT/csc.rsp"
     [ -f "$FX/$r.dll" ] && echo "\"-r:$(m "$FX/$r.dll")\""
   done
   echo "\"-out:$(m "$OUT/wavtest.dll")\""
-  for f in "$ROOT/Editor/Wav.cs" "$ROOT/Tests/Editor/WavChecks.cs" "$HERE/Program.cs"; do echo "\"$(m "$f")\""; done
+  for f in "$ROOT/Editor/Wav.cs" "$ROOT/Editor/Spectrogram.cs" "$ROOT/Tests/Editor/WavChecks.cs" "$HERE/Program.cs"; do echo "\"$(m "$f")\""; done
 } > "$RSP"
 "$DOTNET" "$(m "$UNITY/DotNetSdkRoslyn/csc.dll")" "@$(m "$RSP")"
 cat > "$OUT/wavtest.runtimeconfig.json" <<JSON

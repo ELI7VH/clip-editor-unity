@@ -186,6 +186,39 @@ namespace WaveLoop.ClipEditor.Tests
             }
         }
 
+        // A 1 kHz sine lights the 1 kHz bar fully and leaves 100 Hz dark; ReadMono averages the channels.
+        public static void Waterfall()
+        {
+            var c = new Case { Tag = 3, Bits = 32, Channels = 1 };
+            int n = RATE; // one second
+            var mono = new float[n];
+            for (int i = 0; i < n; i++)
+                mono[i] = 0.5f * (float)Math.Sin(2 * Math.PI * 1000 * i / RATE);
+            float[,] rows = Spectrogram.Compute(mono, RATE, 16);
+            if (rows.GetLength(0) != 16 || rows.GetLength(1) != Spectrogram.BARS)
+                throw new Exception("waterfall shape");
+            int bar1k = (int)Math.Floor(Spectrogram.BARS * Math.Log(1000.0 / Spectrogram.FMIN) / Math.Log(Spectrogram.FMAX / Spectrogram.FMIN));
+            int bar100 = (int)Math.Floor(Spectrogram.BARS * Math.Log(100.0 / Spectrogram.FMIN) / Math.Log(Spectrogram.FMAX / Spectrogram.FMIN));
+            int loudest = 0;
+            for (int b = 1; b < Spectrogram.BARS; b++)
+                if (rows[8, b] > rows[8, loudest]) loudest = b;
+            if (Math.Abs(loudest - bar1k) > 1)
+                throw new Exception($"waterfall peak at bar {loudest}, want {bar1k}");
+            if (rows[8, loudest] < 0.99f)
+                throw new Exception($"waterfall peak {rows[8, loudest]}");
+            if (rows[8, bar100] > 0.3f)
+                throw new Exception($"waterfall 100 Hz {rows[8, bar100]}");
+
+            byte[] stereo = Make(new Case { Tag = 1, Bits = 16, Channels = 2 });
+            float[] m = Wav.ReadMono(stereo, out int rate);
+            Wav.Format f = Wav.Parse(stereo);
+            if (rate != RATE || m.Length != FRAMES)
+                throw new Exception("ReadMono shape");
+            double want = (Sample(stereo, f, 1234, 0) + Sample(stereo, f, 1234, 1)) / 2;
+            if (Math.Abs(m[1234] - want) > 1e-6)
+                throw new Exception("ReadMono mix");
+        }
+
         public static void Garbage()
         {
             foreach (var bad in new[] { new byte[0], Encoding.ASCII.GetBytes("RIFF0000WAVEfmt "), new byte[64] })

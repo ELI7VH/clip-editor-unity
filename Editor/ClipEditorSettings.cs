@@ -28,6 +28,13 @@ namespace WaveLoop.ClipEditor
             set { EditorPrefs.SetBool(PREF + "Thumbnails", value); Refresh(); }
         }
 
+        // The preview shows the FFT waterfall instead of the waveform.
+        public static bool Fft
+        {
+            get => EditorPrefs.GetBool(PREF + "Fft", false);
+            set { EditorPrefs.SetBool(PREF + "Fft", value); Refresh(); }
+        }
+
         private static NamedBuildTarget Target =>
             NamedBuildTarget.FromBuildTargetGroup(EditorUserBuildSettings.selectedBuildTargetGroup);
 
