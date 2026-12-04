@@ -42,10 +42,20 @@ namespace WaveLoop.ClipEditor
         {
             CreateInner();
             LoadMarkers();
+            EditorApplication.update += RepaintWhilePlaying;
+        }
+
+        // The inspector's own constant repaint is throttled; while the preview plays, redraw every editor tick so
+        // the playhead (Unity's and the FFT one) moves smoothly.
+        private void RepaintWhilePlaying()
+        {
+            if (PreviewPlaying)
+                Repaint();
         }
 
         private void OnDisable()
         {
+            EditorApplication.update -= RepaintWhilePlaying;
             if (_inner != null)
                 DestroyImmediate(_inner);
         }
@@ -281,8 +291,26 @@ namespace WaveLoop.ClipEditor
             int frames = Clip.samples;
             if (frames <= 0 || sample > frames)
                 return;
-            float x = r.x + r.width * sample / frames;
+            float x = r.x + r.width * (float)(SmoothSample(sample, playing, Clip.frequency) / frames);
             EditorGUI.DrawRect(new Rect(x - 1f, r.y, 2f, r.height), Color.white);
+        }
+
+        // Unity's preview position only moves once per audio buffer (~20 ms): between moves, run on by the clock.
+        private static int _rawSample = -1;
+        private static double _rawAt;
+
+        private static double SmoothSample(int sample, bool playing, int rate)
+        {
+            double now = EditorApplication.timeSinceStartup;
+            if (sample != _rawSample)
+            {
+                _rawSample = sample;
+                _rawAt = now;
+            }
+            if (!playing)
+                return sample;
+            double ahead = Math.Min(now - _rawAt, 0.1) * rate; // never more than 100 ms past what Unity reported
+            return sample + ahead;
         }
 
         private static bool PreviewPlaying => PreviewPosition(out _, out bool playing) && playing;

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.2] - 2026-12-04
+
+- Playhead moves smoothly: the preview redraws every editor tick while playing, and the FFT playhead runs on by the clock between Unity's audio-buffer updates.
+
 ## [0.1.1] - 2026-12-04
 
 - FFT view shows the playhead while the preview plays.
