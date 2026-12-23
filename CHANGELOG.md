@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.11] - 2026-12-13
+
+- TRIM, NORM and mono no longer log a NullReferenceException after the reimport (Unity's preview drew a stale importer).
+
 ## [0.1.10] - 2026-12-04
 
 - Range playback and chokes play on a hidden AudioSource: Unity's preview player was silent for the faded copy. Unity's play button stops a range already sounding.

@@ -1053,6 +1053,7 @@ namespace WaveLoop.ClipEditor
             EditorApplication.RepaintProjectWindow();
             if (failed.Count > 0)
                 EditorUtility.DisplayDialog(verb, string.Join("\n", failed), "OK");
+            EndGuiAfterReimport();
         }
 
         // Rewrites the source .wav in place (same GUID), reimports and refreshes the preview. resetMarks: the marks
@@ -1084,6 +1085,15 @@ namespace WaveLoop.ClipEditor
             LoadMarkers();
             Repaint();
             EditorApplication.RepaintProjectWindow();
+            EndGuiAfterReimport();
+        }
+
+        // The reimport rebuilt Unity's importer inspector under this click: drawing the rest of this event would hit
+        // its stale preview (NullReferenceException in ObjectPreview.DrawPreview). End the event; the next one is clean.
+        private static void EndGuiAfterReimport()
+        {
+            if (Event.current != null)
+                GUIUtility.ExitGUI();
         }
     }
 }
